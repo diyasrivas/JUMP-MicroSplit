@@ -57,6 +57,11 @@ from microsplit_reproducibility.workflows.cellpainting import (
     completed_fovs,
     write_cellprofiler_load_data,
 )
+from microsplit_reproducibility.workflows.cellpainting.wandb_logging import (
+    add_wandb_args,
+    init_wandb_run,
+    log_prediction,
+)
 
 CHANNELS = ["DNA", "RNA", "ER", "AGP", "Mito"]
 CHANNEL_MAPPING = {"DNA": 5, "RNA": 3, "ER": 4, "AGP": 2, "Mito": 1}
@@ -75,6 +80,8 @@ def parse_args():
     p.add_argument("--output_dir", required=True,
                    help="Root output dir; {cell_line}/{plate_dir} is created below it")
     p.add_argument("--manifest", default=None, help="split_manifest.csv from 0_split.py")
+    p.add_argument("--design", default=None,
+                   help="Test design (gene_subset or random_wells), used to name the W&B run")
     p.add_argument("--cell_line", default=None,
                    help="Output subdirectory (default: from manifest; else none)")
     p.add_argument("--checkpoint", default=None)
@@ -91,6 +98,7 @@ def parse_args():
     p.add_argument("--batch", default=None, help="Batch name (default: from manifest)")
     p.add_argument("--data_dir", default="/project/cell_paint_mono",
                    help="Root containing {batch}/illum/{barcode}/ for the load_data CSVs")
+    add_wandb_args(p)
     return p.parse_args()
 
 
@@ -164,12 +172,21 @@ def main():
     print(f"Tiles/batch:{args.batch_size}  autocast: {args.autocast}")
     print(f"FOVs:       {total} listed, {len(done)} already done, {len(todo)} to process")
 
+    run = None
     if not todo:
         print("Nothing to do.")
     else:
         checkpoint = args.checkpoint or find_checkpoint(args.training_dir)
         print(f"Checkpoint: {checkpoint}")
         model, stats = load_model_and_stats(args.training_dir, checkpoint, channel_names=CHANNELS)
+        name = "_".join(x for x in ("cpg0000", args.design, cell_line, barcode, "predict") if x)
+        run = init_wandb_run(
+            args, "cpg0000", "predict", name, output_dir,
+            {"design": args.design, "cell_line": cell_line, "plate": plate_name, "channels": CHANNELS,
+             "checkpoint": checkpoint, "mmse_count": args.mmse_count, "batch_size": args.batch_size,
+             "autocast": args.autocast, "grid_size": args.grid_size, "test_fovs": total,
+             "output_dir": output_dir},
+        )
 
     t0 = time.time()
     for i, ((well, site), prefix) in enumerate(todo):
@@ -209,6 +226,7 @@ def main():
             gc.collect()
 
     # ---- summary + CellProfiler load_data ------------------------------------
+    meta = None
     if os.path.isfile(meta_path) and os.path.getsize(meta_path) > 0:
         meta = pd.read_csv(meta_path)
         summary = [{"channel": ch, "mean_psnr": meta[f"psnr_{ch}"].mean(), "mean_ssim": meta[f"ssim_{ch}"].mean()}
@@ -232,7 +250,10 @@ def main():
                                           predicted_dir=None, extra_raw_channels=BRIGHTFIELD_MAPPING,
                                           metadata_keys=MANIFEST_META_KEYS)
         print(f"metadata.csv: {len(meta)} FOVs | load_data rows: predicted {n1}, original {n2}")
-    print(f"Done in {(time.time() - t0) / 3600:.2f} h")
+    hours = (time.time() - t0) / 3600
+    print(f"Done in {hours:.2f} h")
+    if run is not None:
+        log_prediction(run, meta, CHANNELS, hours)
 
 
 if __name__ == "__main__":

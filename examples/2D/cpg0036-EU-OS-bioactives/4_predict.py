@@ -32,6 +32,11 @@ from microsplit_reproducibility.workflows.cellpainting import (
     manifest_rows_for_plate,
     predict_manifest_fovs,
 )
+from microsplit_reproducibility.workflows.cellpainting.wandb_logging import (
+    add_wandb_args,
+    init_wandb_run,
+    log_prediction,
+)
 
 CHANNELS = ["DNA", "ER_RNA", "Actin_AGP", "Mito"]
 
@@ -52,6 +57,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--max_fovs", type=int, default=0, help="Process only the first N FOVs (0 = all)")
     p.add_argument("--no_resume", action="store_true", help="Recompute FOVs that already exist")
     p.add_argument("--save_float32", action="store_true")
+    add_wandb_args(p)
     return p.parse_args()
 
 
@@ -74,14 +80,24 @@ def main() -> None:
     print(f"Checkpoint: {checkpoint}")
     print(f"MMSE:       {args.mmse_count}  tiles/batch: {args.batch_size}  autocast: {args.autocast}")
     model, stats = load_model_and_stats(args.training_dir, checkpoint, channel_names=CHANNELS)
+    run = init_wandb_run(
+        args, "cpg0036", "predict", f"cpg0036_{cell_line}_{args.plate_id}_predict", output_dir,
+        {"cell_line": cell_line, "plate_id": args.plate_id, "channels": CHANNELS,
+         "checkpoint": checkpoint, "mmse_count": args.mmse_count, "batch_size": args.batch_size,
+         "autocast": args.autocast, "grid_size": args.grid_size, "test_fovs": len(rows),
+         "output_dir": output_dir},
+    )
 
     t0 = time.time()
-    predict_manifest_fovs(
+    meta = predict_manifest_fovs(
         rows, model, stats, CHANNELS, output_dir,
         mmse_count=args.mmse_count, batch_size=args.batch_size, use_autocast=args.autocast,
         grid_size=args.grid_size, save_float32=args.save_float32, resume=not args.no_resume,
     )
-    print(f"Done in {(time.time() - t0) / 3600:.2f} h")
+    hours = (time.time() - t0) / 3600
+    print(f"Done in {hours:.2f} h")
+    if run is not None:
+        log_prediction(run, meta, CHANNELS, hours)
 
 
 if __name__ == "__main__":

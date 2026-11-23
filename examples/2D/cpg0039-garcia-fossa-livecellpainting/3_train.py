@@ -235,6 +235,10 @@ def main():
             entity=args.wandb_entity,
             project=args.wandb_project,
             name=run_name,
+            group="cpg0039",
+            job_type="train",
+            save_dir=dataset_dir,
+            config={"dataset_dir": dataset_dir, "channels": CHANNELS, "loader": args.loader},
         )
         print(f"Wandb run: {args.wandb_project}/{run_name}")
 

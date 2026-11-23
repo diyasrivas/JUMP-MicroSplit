@@ -15,6 +15,7 @@
 #   --mmse_count N           (default: 50)
 #   --batch_size N           Tiles per forward pass (default: 256)
 #   --no_autocast            Disable bfloat16 autocast
+#   --no_wandb               Disable W&B logging (the benchmark never logs)
 #   --max_fovs N             Limit FOVs per plate, 0 = all (default: 0)
 #   --benchmark              Run 1 FOV of the first plate interactively and report s/FOV
 #   --slurm                  Submit as SLURM jobs
@@ -37,6 +38,7 @@ OUTPUT_DIR="/project/cell_paint_mono/predictions/cpg0039-garcia-fossa-livecellpa
 MMSE_COUNT=50
 BATCH_SIZE=256
 AUTOCAST_FLAG="--autocast"
+WANDB_FLAG=""
 MAX_FOVS=0
 BENCHMARK=false
 SLURM_MODE=false
@@ -56,6 +58,7 @@ while [[ $# -gt 0 ]]; do
         --mmse_count)    MMSE_COUNT="$2";      shift 2 ;;
         --batch_size)    BATCH_SIZE="$2";      shift 2 ;;
         --no_autocast)   AUTOCAST_FLAG="";     shift ;;
+        --no_wandb)      WANDB_FLAG="--no_wandb"; shift ;;
         --max_fovs)      MAX_FOVS="$2";        shift 2 ;;
         --benchmark)     BENCHMARK=true;       shift ;;
         --slurm)         SLURM_MODE=true;      shift ;;
@@ -64,7 +67,7 @@ while [[ $# -gt 0 ]]; do
         --time)          SLURM_TIME="$2";      shift 2 ;;
         --mem)           SLURM_MEM="$2";       shift 2 ;;
         --dependency)    DEPENDENCY_JOBS="$2"; shift 2 ;;
-        --help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "ERROR: Unknown option: $1" >&2; exit 1 ;;
     esac
 done
@@ -107,7 +110,7 @@ if [[ "$BENCHMARK" == true ]]; then
     python "${PYTHON_SCRIPT}" --manifest "${MANIFEST}" --plate_id "${PLATE_IDS[0]}" \
         --training_dir "${TRAINING_DIR}" --output_dir "${OUTPUT_DIR}/_benchmark" \
         --mmse_count "${MMSE_COUNT}" --batch_size "${BATCH_SIZE}" ${AUTOCAST_FLAG} \
-        --max_fovs 1 --no_resume
+        --max_fovs 1 --no_resume --no_wandb
     exit 0
 fi
 
@@ -124,7 +127,7 @@ DEPENDENCY_DIRECTIVE=""
 SUBMITTED=()
 LOG_DIR="${OUTPUT_DIR}/logs/${CELL_LINE}"; mkdir -p "${LOG_DIR}"
 for PID in "${PLATE_IDS[@]}"; do
-    CMD="python ${PYTHON_SCRIPT} --manifest ${MANIFEST} --plate_id ${PID} --training_dir ${TRAINING_DIR} --output_dir ${OUTPUT_DIR} --mmse_count ${MMSE_COUNT} --batch_size ${BATCH_SIZE} ${AUTOCAST_FLAG} --max_fovs ${MAX_FOVS}"
+    CMD="python ${PYTHON_SCRIPT} --manifest ${MANIFEST} --plate_id ${PID} --training_dir ${TRAINING_DIR} --output_dir ${OUTPUT_DIR} --mmse_count ${MMSE_COUNT} --batch_size ${BATCH_SIZE} ${AUTOCAST_FLAG} ${WANDB_FLAG} --max_fovs ${MAX_FOVS}"
     if [[ "$SLURM_MODE" == false ]]; then
         _activate_conda
         eval "${CMD}"
