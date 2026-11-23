@@ -142,8 +142,13 @@ def _train_args(ds) -> argparse.Namespace:
     p.add_argument("--compile", action="store_true", help="torch.compile the inner LadderVAE")
     p.add_argument("--train_grid_size", type=int, default=64)
     p.add_argument("--val_fraction", type=float, default=0.1)
-    p.add_argument("--test_fraction", type=float, default=0.1)
-    p.add_argument("--cache_size", type=int, default=64, help="LRU cache size in frames")
+    p.add_argument("--test_fraction", type=float, default=0.0,
+                   help="0: the held-out test set is built separately by step 0")
+    p.add_argument("--loader", choices=("in_memory", "lazy"), default="in_memory",
+                   help="in_memory: whole dataset in RAM (upstream MicroSplit, fast); "
+                        "lazy: read frames on demand (datasets too large for RAM)")
+    p.add_argument("--cache_size", type=int, default=64,
+                   help="LRU cache size in frames (lazy loader only)")
     p.add_argument("--max_patches_per_epoch", type=int, default=45000,
                    help="patches sampled per epoch with replacement; 0 = full grid")
     p.add_argument("--max_val_frames", type=int, default=30, help="0 = all")
@@ -167,7 +172,7 @@ def train_main(name: str) -> None:
         get_model_config, get_optimizer_config, get_training_config,
     )
     from microsplit_reproducibility.configs.parameters.JUMP import get_microsplit_parameters
-    from microsplit_reproducibility.datasets.common import create_lazy_datasets
+    from microsplit_reproducibility.datasets.common import create_datasets
     from microsplit_reproducibility.utils.callbacks import get_callbacks
 
     ds = get_dye_set(name)
@@ -192,13 +197,14 @@ def train_main(name: str) -> None:
     check_val = 1 if args.test_mode else args.check_val_every_n_epoch
     print(f"Dye set:  {ds.label} ({ds.barcode})\nChannels: {channels}\nDataset:  {dataset_dir}")
     print(f"Epochs: {num_epochs}  batch: {args.batch_size}  grid: {args.train_grid_size}  "
-          f"test_mode: {args.test_mode}")
+          f"test_mode: {args.test_mode}  loader: {args.loader}")
 
     train_data_config, _, _ = get_data_configs(channel_idx_list=channels,
                                                train_grid_size=args.train_grid_size)
     experiment_params = get_microsplit_parameters(nm_path=noise_models_dir, channel_idx_list=channels,
                                                   batch_size=args.batch_size)
-    train_dset, val_dset, _, data_stats = create_lazy_datasets(
+    train_dset, val_dset, _, data_stats = create_datasets(
+        loader=args.loader,
         datapath=dataset_dir, channel_names=channels, train_grid_size=args.train_grid_size,
         val_grid_size=32, image_size=64,
         multiscale_lowres_count=train_data_config.multiscale_lowres_count,
@@ -261,7 +267,8 @@ def train_main(name: str) -> None:
             f"{os.path.basename(os.path.normpath(dataset_dir))}_{datetime.date.today():%Y%m%d}")
         logger = WandbLogger(entity=args.wandb_entity, project=args.wandb_project, name=run_name,
                              save_dir=dataset_dir, group="cpg0029", job_type="train",
-                             config={"dye_set": ds.name, "barcode": ds.barcode, "channels": channels})
+                             config={"dye_set": ds.name, "barcode": ds.barcode, "channels": channels,
+                                     "loader": args.loader})
         print(f"W&B run: {args.wandb_project}/{run_name}")
 
     trainer = Trainer(

@@ -18,10 +18,11 @@
 #   --check_val_every N          (default: 1)
 #   --early_stopping_patience N  (default: 50)
 #   --train_grid_size N          (default: 64)
+#   --loader NAME                in_memory (default, upstream MicroSplit) or lazy
 #   --no-compile                 Disable torch.compile
 #   --test                       2 epochs on 2 frames, 1-hour walltime
 #   --time HH:MM:SS              SLURM walltime override (default: 48:00:00)
-#   --mem XG                     (default: 64G)
+#   --mem XG                     (default: 96G)
 #   --partition NAME             (default: dgx)
 #   --gres GRES                  (default: gpu:71gb:1)
 #   --dependency "j1:j2"         Colon-separated SLURM job dependencies
@@ -40,6 +41,7 @@ EARLY_STOPPING_PATIENCE=50
 MAX_PATCHES_PER_EPOCH=45000
 MAX_VAL_FRAMES=30
 COMPILE_FLAG="--compile"
+LOADER="in_memory"
 TRAIN_GRID_SIZE=64
 TEST_MODE=false
 DEPENDENCY_JOBS=""
@@ -49,7 +51,7 @@ WANDB_FLAG=""
 
 SLURM_PARTITION="dgx"
 SLURM_TIME="48:00:00"
-SLURM_MEM="64G"
+SLURM_MEM="96G"
 SLURM_CPUS=8
 SLURM_GRES="gpu:71gb:1"
 
@@ -68,6 +70,7 @@ while [[ $# -gt 0 ]]; do
         --wandb_project)           WANDB_PROJECT="$2";              shift 2 ;;
         --no_wandb)                WANDB_FLAG="--no_wandb";         shift ;;
         --no-compile)              COMPILE_FLAG="";                 shift ;;
+        --loader)                  LOADER="$2";                     shift 2 ;;
         --test)
             TEST_MODE=true; NUM_EPOCHS=2; CHECK_VAL_EVERY=1
             SLURM_TIME="1:00:00"; shift ;;
@@ -77,7 +80,7 @@ while [[ $# -gt 0 ]]; do
         --gres)      SLURM_GRES="$2";      shift 2 ;;
         --dependency) DEPENDENCY_JOBS="$2"; shift 2 ;;
         --help)
-            sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
             exit 0 ;;
         *) echo "ERROR: Unknown option: $1" >&2; exit 1 ;;
     esac
@@ -149,6 +152,7 @@ python "${PYTHON_SCRIPT}" \
     --train_grid_size          ${TRAIN_GRID_SIZE} \
     --max_patches_per_epoch    ${MAX_PATCHES_PER_EPOCH} \
     --max_val_frames           ${MAX_VAL_FRAMES} \
+    --loader                   ${LOADER} \
     --wandb_entity             "${WANDB_ENTITY}" \
     --wandb_project            "${WANDB_PROJECT}" \
     ${TEST_FLAG} ${COMPILE_FLAG} ${WANDB_FLAG}
