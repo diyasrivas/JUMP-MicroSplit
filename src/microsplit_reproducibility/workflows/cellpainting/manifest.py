@@ -140,3 +140,75 @@ def write_cellprofiler_load_data(
             w.writerow(rec)
             n += 1
     return n
+
+
+def write_load_data_from_manifest(
+    rows: Iterable[Mapping],
+    out_csv: str,
+    image_names: Mapping[str, str],
+    metadata_columns: Mapping[str, str],
+    predicted_dir: Optional[str] = None,
+    illum_files: Optional[Mapping[str, str]] = None,
+) -> int:
+    """Write a CellProfiler LoadData CSV for manifests with ``path_{channel}`` columns.
+
+    Used by the datasets whose files do not follow the Opera Phenix naming
+    (cpg0036, cpg0039). Columns follow the authors' ``load_data_with_illum.csv``:
+    ``URL_{illum name}`` first, then ``URL_{image name}``, then ``Metadata_*``.
+
+    Parameters
+    ----------
+    rows : iterable of mapping
+        Manifest rows of one plate (need ``well``, ``site`` and ``path_{channel}``).
+    out_csv : str
+        Output path.
+    image_names : mapping
+        Manifest channel -> CellProfiler image name, e.g. ``{"DNA": "OrigDNA"}``.
+        The column is ``URL_{image name}``.
+    metadata_columns : mapping
+        CellProfiler metadata tag -> manifest column, e.g. ``{"Plate": "plate_id"}``.
+    predicted_dir : str, optional
+        If given, image columns point at the MMSE predictions
+        ``{predicted_dir}/mmse/mmse_{well}_s{site:02d}_{channel}.tif``; otherwise
+        at the raw images of the manifest.
+    illum_files : mapping, optional
+        CellProfiler illumination image name -> ``.npy`` path, the same for every
+        row (one plate), e.g. ``{"IllumDNA": ".../B1001_R1_IllumDNA.npy"}``.
+
+    Returns
+    -------
+    int
+        Number of rows written.
+    """
+    illum_files = dict(illum_files or {})
+    cols = [f"URL_{name}" for name in illum_files]
+    cols += [f"URL_{name}" for name in image_names.values()]
+    cols += [f"Metadata_{tag}" for tag in metadata_columns]
+
+    n = 0
+    Path(out_csv).parent.mkdir(parents=True, exist_ok=True)
+    with open(out_csv, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=cols)
+        w.writeheader()
+        for r in rows:
+            well, site = str(r["well"]), int(r["site"])
+            rec = {f"URL_{name}": path for name, path in illum_files.items()}
+            for ch, name in image_names.items():
+                if predicted_dir:
+                    rec[f"URL_{name}"] = os.path.join(predicted_dir, "mmse", f"mmse_{well}_s{site:02d}_{ch}.tif")
+                else:
+                    rec[f"URL_{name}"] = r[channel_path_column(ch)]
+            for tag, column in metadata_columns.items():
+                rec[f"Metadata_{tag}"] = r.get(column, "")
+            w.writerow(rec)
+            n += 1
+    return n
+
+
+def predicted_manifest_rows(rows: pd.DataFrame, output_dir: str) -> List[Dict]:
+    """Manifest rows (as dicts) whose FOV is already in ``output_dir/metadata.csv``."""
+    done = completed_fovs(os.path.join(output_dir, "metadata.csv"))
+    predicted = [r for r in rows.to_dict("records") if (str(r["well"]), int(r["site"])) in done]
+    if len(predicted) < len(rows):
+        print(f"WARNING: {len(rows) - len(predicted)} of {len(rows)} test FOVs not predicted yet")
+    return predicted

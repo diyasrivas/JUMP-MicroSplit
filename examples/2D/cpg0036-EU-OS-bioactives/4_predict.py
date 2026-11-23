@@ -10,6 +10,12 @@ Output:
   <output_dir>/<cell_line>/<plate_id>/
       mmse/mmse_{well}_s{site:02d}_{channel}.tif
       metadata.csv, metrics_summary.csv
+      load_data_with_illum.csv           CellProfiler LoadData, MMSE predictions
+      load_data_with_illum_original.csv  CellProfiler LoadData, raw images
+
+The LoadData files follow the authors' load_data_with_illum.csv (image names
+OrigDNA, OrigER, OrigAGP, OrigMito; the plate's deposited illumination
+functions). ``--load_data_only`` rewrites them without predicting.
 
 Usage:
     python 4_predict.py --manifest .../splits/cpg0036-EU-OS-bioactives/HepG2/split_manifest.csv \\
@@ -20,6 +26,7 @@ Usage:
 
 import argparse
 import os
+from pathlib import Path
 import sys
 import time
 
@@ -31,6 +38,8 @@ from microsplit_reproducibility.workflows.cellpainting import (
     load_model_and_stats,
     manifest_rows_for_plate,
     predict_manifest_fovs,
+    predicted_manifest_rows,
+    write_load_data_from_manifest,
 )
 from microsplit_reproducibility.workflows.cellpainting.wandb_logging import (
     add_wandb_args,
@@ -39,13 +48,53 @@ from microsplit_reproducibility.workflows.cellpainting.wandb_logging import (
 )
 
 CHANNELS = ["DNA", "ER_RNA", "Actin_AGP", "Mito"]
+# Manifest channel -> the authors' CellProfiler name (without the Orig/Illum prefix).
+CP_NAMES = {"DNA": "DNA", "ER_RNA": "ER", "Actin_AGP": "AGP", "Mito": "Mito"}
+LOAD_DATA_METADATA = {
+    "Batch": "batch", "Plate": "plate_map_name", "Well": "well", "Site": "site",
+    "Partner": "partner", "CellLine": "cell_line",
+}
+
+
+def illum_files(row) -> dict:
+    """The plate's deposited illumination functions, {} if any is missing.
+
+    ``{partner}/images/{batch}/illum/{plate_map_name}/{plate_map_name}_Illum{name}.npy``,
+    found next to the raw images of the manifest.
+    """
+    partner_dir = row["path_DNA"].split("/images/")[0]
+    illum_dir = Path(partner_dir) / "images" / row["batch"] / "illum" / row["plate_map_name"]
+    files = {f"Illum{n}": str(illum_dir / f"{row['plate_map_name']}_Illum{n}.npy") for n in CP_NAMES.values()}
+    missing = [f for f in files.values() if not os.path.isfile(f)]
+    if missing:
+        print(f"WARNING: {len(missing)} illumination functions missing (e.g. {missing[0]}); "
+              "load_data CSVs written without Illum columns")
+        return {}
+    return files
+
+
+def write_load_data(rows, output_dir: str) -> None:
+    """LoadData CSVs over the FOVs already predicted: MMSE predictions and raw images."""
+    predicted = predicted_manifest_rows(rows, output_dir)
+    if not predicted:
+        print("WARNING: no predicted FOVs yet; load_data CSVs not written")
+        return
+    illum = illum_files(predicted[0])
+    image_names = {ch: f"Orig{n}" for ch, n in CP_NAMES.items()}
+    for fname, pred_dir in (("load_data_with_illum.csv", output_dir),
+                            ("load_data_with_illum_original.csv", None)):
+        n = write_load_data_from_manifest(
+            predicted, os.path.join(output_dir, fname), image_names, LOAD_DATA_METADATA,
+            predicted_dir=pred_dir, illum_files=illum,
+        )
+        print(f"{fname}: {n} rows")
 
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="MicroSplit plate prediction for cpg0036-EU-OS-bioactives")
     p.add_argument("--manifest", required=True, help="split_manifest.csv from 0_split.py")
     p.add_argument("--plate_id", required=True, help="plate_id column value of the plate to predict")
-    p.add_argument("--training_dir", required=True,
+    p.add_argument("--training_dir", default=None,
                    help="Training dataset dir (checkpoints/, noise_models/, training_stats.npz)")
     p.add_argument("--output_dir", required=True,
                    help="Root output dir; {cell_line}/{plate_id} is created below it")
@@ -57,8 +106,13 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--max_fovs", type=int, default=0, help="Process only the first N FOVs (0 = all)")
     p.add_argument("--no_resume", action="store_true", help="Recompute FOVs that already exist")
     p.add_argument("--save_float32", action="store_true")
+    p.add_argument("--load_data_only", action="store_true",
+                   help="Skip prediction, only (re)write the load_data CSVs")
     add_wandb_args(p)
-    return p.parse_args()
+    args = p.parse_args()
+    if not args.load_data_only and not args.training_dir:
+        p.error("--training_dir is required unless --load_data_only")
+    return args
 
 
 def main() -> None:
@@ -73,6 +127,9 @@ def main() -> None:
         rows = rows.head(args.max_fovs)
     cell_line = rows.cell_line.iloc[0]
     output_dir = os.path.join(args.output_dir, cell_line, args.plate_id)
+    if args.load_data_only:
+        write_load_data(rows, output_dir)
+        return
 
     checkpoint = args.checkpoint or find_checkpoint(args.training_dir)
     print(f"Plate:      {args.plate_id} ({cell_line})")
@@ -98,6 +155,7 @@ def main() -> None:
     print(f"Done in {hours:.2f} h")
     if run is not None:
         log_prediction(run, meta, CHANNELS, hours)
+    write_load_data(rows, output_dir)
 
 
 if __name__ == "__main__":

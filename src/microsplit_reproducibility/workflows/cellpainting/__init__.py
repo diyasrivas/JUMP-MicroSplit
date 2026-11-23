@@ -52,6 +52,8 @@ from .manifest import (
     append_metadata_row,
     completed_fovs,
     write_cellprofiler_load_data,
+    write_load_data_from_manifest,
+    predicted_manifest_rows,
 )
 
 __all__ = [
@@ -92,4 +94,6 @@ __all__ = [
     "append_metadata_row",
     "completed_fovs",
     "write_cellprofiler_load_data",
+    "write_load_data_from_manifest",
+    "predicted_manifest_rows",
 ]
