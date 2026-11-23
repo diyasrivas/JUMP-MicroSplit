@@ -7,14 +7,14 @@
 #   --channels "A B"      subset of channels (default: all unmixed channels of the dye set)
 #   --dependency "j1:j2"  SLURM afterok dependency
 #   --partition NAME      (default: dgx)
-#   --gres GRES           (default: gpu:71gb:1)
+#   --gres GRES           (default: gpu:18gb:1)
 #   --time HH:MM:SS       (default: 2:00:00)
-#   --mem XG              (default: 16G)
+#   --mem XG              (default: 32G)
 set -euo pipefail
 source "$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )/common.sh"
 
 DYE_SET=""; CHANNELS=""; DEP=""
-PARTITION="dgx"; GRES="gpu:71gb:1"; TIME="2:00:00"; MEM="16G"
+PARTITION="dgx"; GRES="gpu:18gb:1"; TIME="2:00:00"; MEM="32G"
 while [[ $# -gt 0 ]]; do
     case $1 in
         --dye_set)    DYE_SET="$2";   shift 2 ;;

@@ -158,4 +158,4 @@ EOF
     SUBMITTED+=("${JOB_ID}")
     echo "  Submitted job ${JOB_ID}: ${PID}" >&2
 done
-[[ "$SLURM_MODE" == true ]] && { echo "Submitted: ${#SUBMITTED[@]} jobs" >&2; echo "${SUBMITTED[*]//\ /:}"; }
+[[ "$SLURM_MODE" == true ]] && { echo "Submitted: ${#SUBMITTED[@]} jobs" >&2; (IFS=:; echo "${SUBMITTED[*]}"); }

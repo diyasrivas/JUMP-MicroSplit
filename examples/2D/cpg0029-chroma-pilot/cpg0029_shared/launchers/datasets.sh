@@ -13,14 +13,14 @@
 #   --seed N           (default: 42)
 #   --skip_split       do not (re)run 0_split.py
 #   --slurm            submit as a SLURM job
-#   --partition NAME   (default: cpu)
+#   --partition NAME   (default: cpuq)
 #   --time HH:MM:SS    (default: 4:00:00)
 #   --mem XG           (default: 32G)
 set -euo pipefail
 source "$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )/common.sh"
 
 DYE_SET=""; N_TRAIN=300; SEED=42; SKIP_SPLIT=false; SLURM_MODE=false
-PARTITION="cpu"; TIME="4:00:00"; MEM="32G"
+PARTITION="cpuq"; TIME="4:00:00"; MEM="32G"
 while [[ $# -gt 0 ]]; do
     case $1 in
         --dye_set)    DYE_SET="$2";   shift 2 ;;

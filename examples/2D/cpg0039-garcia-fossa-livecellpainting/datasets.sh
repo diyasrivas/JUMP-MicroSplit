@@ -15,7 +15,7 @@
 #   --output_base DIR             Dataset root (default: /project/cell_paint_mono/training_datasets)
 #   --skip_split                  Do not (re)run 0_split.py
 #   --slurm                       Submit as SLURM job(s)
-#   --partition NAME              (default: cpu)
+#   --partition NAME              (default: cpuq)
 #   --time HH:MM:SS               (default: 4:00:00)
 #   --mem XG                      (default: 16G)
 
@@ -33,7 +33,7 @@ SPLITS_DIR="/project/cell_paint_mono/splits/cpg0039-garcia-fossa-livecellpaintin
 OUTPUT_BASE="/project/cell_paint_mono/training_datasets"
 SKIP_SPLIT=false
 SLURM_MODE=false
-SLURM_PARTITION="cpu"
+SLURM_PARTITION="cpuq"
 SLURM_TIME="4:00:00"
 SLURM_MEM="16G"
 SLURM_CPUS=4

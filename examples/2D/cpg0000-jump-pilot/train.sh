@@ -167,4 +167,4 @@ EOF
 done
 
 echo "Submitted: ${#SUBMITTED[@]}/${#CELL_LINES[@]} jobs" >&2
-echo "${SUBMITTED[*]//\ /:}"
+(IFS=:; echo "${SUBMITTED[*]}")
