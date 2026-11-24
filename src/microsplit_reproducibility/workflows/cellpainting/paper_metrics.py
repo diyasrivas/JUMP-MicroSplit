@@ -14,7 +14,7 @@ image) are left out of the MicroSSIM fit and get NaN scores, because both metric
 are undefined for them and a single blank image would make the fitted factor NaN.
 
 Image pairs are read from the two CellProfiler LoadData files that prediction
-writes per plate: ``load_data_with_illum.csv`` (MMSE predictions) and
+writes per plate: ``load_data_with_illum.csv`` (predictions of one variant) and
 ``load_data_with_illum_original.csv`` (raw images), row by row.
 """
 
@@ -30,32 +30,12 @@ import pandas as pd
 import tifffile
 from microssim import MicroSSIM
 
-from microsplit_reproducibility.utils.paper_metrics import RangeInvariantPsnr
+from .metrics import range_invariant_psnr
 
 PREDICTED_LOAD_DATA = "load_data_with_illum.csv"
 ORIGINAL_LOAD_DATA = "load_data_with_illum_original.csv"
 SATURATION_VALUE = 65535
 SATURATED_FRACTION = 0.01
-
-
-def range_invariant_psnr(gt: np.ndarray, pred: np.ndarray) -> float:
-    """CARE-PSNR of one image with MicroSplit's ``RangeInvariantPsnr``, NaN if gt is constant.
-
-    Parameters
-    ----------
-    gt : numpy.ndarray
-        Ground-truth image (2D).
-    pred : numpy.ndarray
-        Predicted image of the same shape.
-
-    Returns
-    -------
-    float
-        PSNR value.
-    """
-    if gt.std() == 0:
-        return float("nan")
-    return float(RangeInvariantPsnr(gt[None] * 1.0, pred[None] * 1.0).item())
 
 
 def model_image_pairs(model_dir: str | Path, max_fovs_per_plate: int = 0) -> pd.DataFrame:

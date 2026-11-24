@@ -1,6 +1,7 @@
 #!/bin/bash
 # Step 4 for cpg0039-garcia-fossa-livecellpainting: one SLURM job per test plate, predicting the test
-# FOVs listed in the split manifest. MMSE-50, no posterior samples.
+# FOVs listed in the split manifest. MMSE-50; with --num_posterior N also N posterior
+# samples, each written as its own dataset ({variant} in --output_dir). float32 TIFFs.
 #
 # Usage:
 #   ./predict.sh --slurm                                          # every test plate
@@ -11,8 +12,12 @@
 #   --manifest FILE          (default: /project/cell_paint_mono/splits/cpg0039-garcia-fossa-livecellpainting/Huh7/split_manifest.csv)
 #   --plate_id ID            Process a single plate (default: every test plate in the manifest)
 #   --dataset_base DIR       (default: /project/cell_paint_mono/training_datasets)
-#   --output_dir DIR         (default: /project/cell_paint_mono/predictions/cpg0039-garcia-fossa-livecellpainting)
+#   --output_dir DIR         (default: /project/cell_paint_mono/predictions/cpg0039-garcia-fossa-livecellpainting);
+#                            must contain {variant} with --num_posterior > 0; logs then go to {variant}=logs
 #   --mmse_count N           (default: 50)
+#   --num_posterior N        Posterior samples to save (default: 0)
+#   --save_uint16            Save uint16 TIFFs instead of float32
+#   --wandb_project NAME     (default: JUMP-MicroSplit)
 #   --batch_size N           Tiles per forward pass (default: 256)
 #   --no_autocast            Disable bfloat16 autocast
 #   --no_wandb               Disable W&B logging (the benchmark never logs)
@@ -36,6 +41,9 @@ PLATE_ID=""
 DATASET_BASE="/project/cell_paint_mono/training_datasets"
 OUTPUT_DIR="/project/cell_paint_mono/predictions/cpg0039-garcia-fossa-livecellpainting"
 MMSE_COUNT=50
+NUM_POSTERIOR=0
+DTYPE_FLAG=""
+WANDB_PROJECT="JUMP-MicroSplit"
 BATCH_SIZE=256
 AUTOCAST_FLAG="--autocast"
 WANDB_FLAG=""
@@ -56,6 +64,9 @@ while [[ $# -gt 0 ]]; do
         --dataset_base)  DATASET_BASE="$2";    shift 2 ;;
         --output_dir)    OUTPUT_DIR="$2";      shift 2 ;;
         --mmse_count)    MMSE_COUNT="$2";      shift 2 ;;
+        --num_posterior) NUM_POSTERIOR="$2";   shift 2 ;;
+        --save_uint16)   DTYPE_FLAG="--save_uint16"; shift ;;
+        --wandb_project) WANDB_PROJECT="$2";   shift 2 ;;
         --batch_size)    BATCH_SIZE="$2";      shift 2 ;;
         --no_autocast)   AUTOCAST_FLAG="";     shift ;;
         --no_wandb)      WANDB_FLAG="--no_wandb"; shift ;;
@@ -67,7 +78,7 @@ while [[ $# -gt 0 ]]; do
         --time)          SLURM_TIME="$2";      shift 2 ;;
         --mem)           SLURM_MEM="$2";       shift 2 ;;
         --dependency)    DEPENDENCY_JOBS="$2"; shift 2 ;;
-        --help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --help) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "ERROR: Unknown option: $1" >&2; exit 1 ;;
     esac
 done
@@ -75,6 +86,12 @@ done
 [[ -z "$MANIFEST" ]] && MANIFEST="/project/cell_paint_mono/splits/cpg0039-garcia-fossa-livecellpainting/${CELL_LINE}/split_manifest.csv"
 [[ -f "$MANIFEST" ]] || { echo "ERROR: manifest not found: ${MANIFEST} (run datasets.sh first)" >&2; exit 1; }
 TRAINING_DIR="${DATASET_BASE}/training_dataset_cpg0039_${CELL_LINE}"
+if [[ "$OUTPUT_DIR" == *"{variant}"* ]]; then
+    LOG_BASE="${OUTPUT_DIR//\{variant\}/logs}"
+else
+    [[ "$NUM_POSTERIOR" -gt 0 ]] && { echo "ERROR: --output_dir must contain {variant} with --num_posterior > 0" >&2; exit 1; }
+    LOG_BASE="${OUTPUT_DIR}/logs"
+fi
 
 _activate_conda() {
     for CONDA_PATH in \
@@ -109,25 +126,27 @@ if [[ "$BENCHMARK" == true ]]; then
     echo "Timing benchmark: 1 FOV of ${PLATE_IDS[0]} (batch ${BATCH_SIZE}, autocast=${AUTOCAST_FLAG:-off})" >&2
     python "${PYTHON_SCRIPT}" --manifest "${MANIFEST}" --plate_id "${PLATE_IDS[0]}" \
         --training_dir "${TRAINING_DIR}" --output_dir "${OUTPUT_DIR}/_benchmark" \
-        --mmse_count "${MMSE_COUNT}" --batch_size "${BATCH_SIZE}" ${AUTOCAST_FLAG} \
-        --max_fovs 1 --no_resume --no_wandb
+        --mmse_count "${MMSE_COUNT}" --num_posterior_samples "${NUM_POSTERIOR}" ${DTYPE_FLAG} \
+        --batch_size "${BATCH_SIZE}" ${AUTOCAST_FLAG} --max_fovs 1 --no_resume --no_wandb
     exit 0
 fi
 
 echo "================================================================================" >&2
-echo "cpg0039 predict | ${CELL_LINE} | ${#PLATE_IDS[@]} plates | mmse=${MMSE_COUNT} batch=${BATCH_SIZE}" >&2
+echo "cpg0039 predict | ${CELL_LINE} | ${#PLATE_IDS[@]} plates | mmse=${MMSE_COUNT} posterior=${NUM_POSTERIOR} batch=${BATCH_SIZE}" >&2
 echo "  manifest:     ${MANIFEST}" >&2
 echo "  training_dir: ${TRAINING_DIR}" >&2
 echo "  output_dir:   ${OUTPUT_DIR}/${CELL_LINE}" >&2
+echo "  logs:         ${LOG_BASE}/${CELL_LINE}" >&2
+echo "  dtype:        ${DTYPE_FLAG:+uint16}${DTYPE_FLAG:-float32} | W&B project: ${WANDB_PROJECT}" >&2
 echo "================================================================================" >&2
 
 DEPENDENCY_DIRECTIVE=""
 [[ -n "$DEPENDENCY_JOBS" ]] && DEPENDENCY_DIRECTIVE="#SBATCH --dependency=afterok:${DEPENDENCY_JOBS}"
 
 SUBMITTED=()
-LOG_DIR="${OUTPUT_DIR}/logs/${CELL_LINE}"; mkdir -p "${LOG_DIR}"
+LOG_DIR="${LOG_BASE}/${CELL_LINE}"; mkdir -p "${LOG_DIR}"
 for PID in "${PLATE_IDS[@]}"; do
-    CMD="python ${PYTHON_SCRIPT} --manifest ${MANIFEST} --plate_id ${PID} --training_dir ${TRAINING_DIR} --output_dir ${OUTPUT_DIR} --mmse_count ${MMSE_COUNT} --batch_size ${BATCH_SIZE} ${AUTOCAST_FLAG} ${WANDB_FLAG} --max_fovs ${MAX_FOVS}"
+    CMD="python ${PYTHON_SCRIPT} --manifest ${MANIFEST} --plate_id ${PID} --training_dir ${TRAINING_DIR} --output_dir ${OUTPUT_DIR} --mmse_count ${MMSE_COUNT} --num_posterior_samples ${NUM_POSTERIOR} ${DTYPE_FLAG} --batch_size ${BATCH_SIZE} ${AUTOCAST_FLAG} ${WANDB_FLAG} --wandb_project ${WANDB_PROJECT} --max_fovs ${MAX_FOVS}"
     if [[ "$SLURM_MODE" == false ]]; then
         _activate_conda
         eval "${CMD}"

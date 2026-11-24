@@ -6,7 +6,7 @@ Provides reusable components for all Cell Painting Gallery (CPG) experiments:
 - dataset_builder: generic dataset building from locally downloaded plates
 - noise_model: noise model training utilities
 - prediction: tiling, stitching, prediction
-- metrics: PSNR/SSIM computation
+- metrics: CARE-PSNR per FOV (MicroSSIM in paper_metrics)
 - model_io: checkpoint discovery and model loading
 """
 
@@ -35,10 +35,20 @@ from .prediction import (
     build_input_patch,
     predict_fov,
     save_fov_predictions,
+    save_prediction_images,
     predict_manifest_fovs,
+    MMSE_VARIANT,
+    DEFAULT_POSTERIOR_SEED,
+    prediction_variants,
+    prediction_file,
+    variant_output_dirs,
+    fov_posterior_seeds,
+    completed_fovs_all_variants,
+    record_fov_predictions,
+    finalize_plate_outputs,
 )
 
-from .metrics import compute_metrics
+from .metrics import compute_metrics, range_invariant_psnr
 
 from .model_io import find_checkpoint, load_model_and_stats
 
@@ -78,9 +88,20 @@ __all__ = [
     "build_input_patch",
     "predict_fov",
     "save_fov_predictions",
+    "save_prediction_images",
     "predict_manifest_fovs",
+    "MMSE_VARIANT",
+    "DEFAULT_POSTERIOR_SEED",
+    "prediction_variants",
+    "prediction_file",
+    "variant_output_dirs",
+    "fov_posterior_seeds",
+    "completed_fovs_all_variants",
+    "record_fov_predictions",
+    "finalize_plate_outputs",
     # metrics
     "compute_metrics",
+    "range_invariant_psnr",
     # model_io
     "find_checkpoint",
     "load_model_and_stats",

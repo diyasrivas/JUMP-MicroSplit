@@ -3,7 +3,7 @@
 Step 5: CARE-PSNR and MicroSSIM of one model's predictions, per FOV and channel.
 
 Reads every plate's load_data_with_illum.csv / load_data_with_illum_original.csv
-(written by 4_predict.py) to pair each MMSE prediction with its raw image, fits
+(written by 4_predict.py) to pair each prediction (MMSE or posterior sample) with its raw image, fits
 MicroSSIM per channel on all FOVs (as the MicroSplit paper does), scores every FOV and writes
 
   {out_dir}/paper_metrics_per_fov.csv        one row per FOV and channel

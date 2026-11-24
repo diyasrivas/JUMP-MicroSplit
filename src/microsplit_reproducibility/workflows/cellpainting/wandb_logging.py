@@ -73,17 +73,20 @@ def init_wandb_run(
 
 
 def log_prediction(
-    run: Any, meta: pd.DataFrame | None, channel_names: list[str], hours: float
+    run: Any,
+    metas: dict[str, pd.DataFrame | None],
+    channel_names: list[str],
+    hours: float,
 ) -> None:
-    """Log per-FOV PSNR / SSIM and per-channel means of a plate, then finish the run.
+    """Log per-FOV CARE-PSNR and per-channel means of a plate for every variant, then finish.
 
     Parameters
     ----------
     run : wandb.sdk.wandb_run.Run
         Run started by :func:`init_wandb_run`.
-    meta : pandas.DataFrame or None
-        The plate's ``metadata.csv`` rows, with ``psnr_{channel}`` and
-        ``ssim_{channel}`` columns.
+    metas : dict
+        Variant name (``mmse``, ``sample_K``) -> that variant's ``metadata.csv``
+        rows with ``care_psnr_{channel}`` columns, or None.
     channel_names : list of str
         Predicted channels.
     hours : float
@@ -91,17 +94,19 @@ def log_prediction(
     """
     import wandb
 
-    if meta is not None and len(meta):
-        metric_cols = [f"{m}_{ch}" for ch in channel_names for m in ("psnr", "ssim")]
+    metric_cols = [f"care_psnr_{ch}" for ch in channel_names]
+    for variant, meta in metas.items():
+        if meta is None or not len(meta):
+            continue
         cols = [
             c
             for c in ["well", "site", "compound", "control_type", *metric_cols, "seconds"]
             if c in meta.columns
         ]
-        run.log({"per_fov_metrics": wandb.Table(dataframe=meta[cols])})
-        for ch in channel_names:
-            run.summary[f"mean_psnr_{ch}"] = float(meta[f"psnr_{ch}"].mean())
-            run.summary[f"mean_ssim_{ch}"] = float(meta[f"ssim_{ch}"].mean())
-        run.summary["fovs_predicted"] = len(meta)
+        run.log({f"{variant}/per_fov_metrics": wandb.Table(dataframe=meta[cols])})
+        for ch, col in zip(channel_names, metric_cols):
+            run.summary[f"{variant}/mean_care_psnr_{ch}"] = float(meta[col].mean())
+        run.summary[f"{variant}/fovs_predicted"] = len(meta)
+    run.summary["variants"] = list(metas)
     run.summary["hours_this_job"] = round(hours, 2)
     run.finish()
