@@ -74,7 +74,7 @@ By default `predict.sh` saves only the MMSE prediction (the mean of 50 posterior
 
 Predictions are saved as float32 TIFFs by default, as in upstream MicroSplit. `--save_uint16` clips them to 0-65535 and saves uint16 instead, which takes half the disk space.
 
-If you keep float32, run CellProfiler with the float32 pipelines in CellPaintMONO: [`cellprofiler_pipelines/float32/cpg0000`](https://github.com/juglab/CellPaintMONO/tree/main/cellprofiler_pipelines/float32/cpg0000). CellProfiler divides uint16 images by 65535 when it loads them but leaves float32 images on the raw intensity scale; these pipelines add an ImageMath module per predicted channel that applies the same rescaling, so the features are comparable with those of the raw images. For uint16 output, the paper's pipeline below can be used as is.
+If you keep float32, run CellProfiler with the float32 pipelines in CellPaintMONO, [`cellprofiler_pipelines/float32/cpg0000`](https://github.com/juglab/CellPaintMONO/tree/main/cellprofiler_pipelines/float32/cpg0000). CellProfiler divides uint16 images by 65535 when it loads them but loads float32 images unchanged; these pipelines add one ImageMath module per predicted channel that applies the same rescaling. They expect the predicted images as `<name>Float32` LoadData columns (e.g. `FileName_OrigDNAFloat32`), which the `load_data` CSVs written here do not have: CellPaintMONO's `scripts/hpc/cellprofiler_runs/` (`plan.py`, `make_load_data.py`) builds the LoadData CSVs from them, renames those columns and picks `float32/` or `biological_channels/` from the dtype of the TIFFs. The original images and uint16 predictions go through [`cellprofiler_pipelines/biological_channels/cpg0000`](https://github.com/juglab/CellPaintMONO/tree/main/cellprofiler_pipelines/biological_channels/cpg0000), never through `float32/`, which would divide them by 65535 twice.
 
 ## Scripts
 
@@ -92,4 +92,4 @@ Fixed MicroSplit settings: patch 64, 3 lateral-context scales, stride 32 (inner 
 
 ## After prediction
 
-Run the paper's CellProfiler pipeline (`2024_Chandrasekaran_NatureMethods/pipelines/2020_11_04_CPJUMP1/CPJUMP1_analysis_without_batchfile_406.cppipe`) on both `load_data` files of every plate (for float32 predictions, the float32 version in CellPaintMONO, see above), then pycytominer with the paper's feature list, then the copairs calls of `benchmark/1.0.calculate-map-cp.ipynb` on the two subset tables.
+Run the paper's CellProfiler pipeline (`2024_Chandrasekaran_NatureMethods/pipelines/2020_11_04_CPJUMP1/CPJUMP1_analysis_without_batchfile_406.cppipe`) on both `load_data` files of every plate (in practice its CellPaintMONO versions: `biological_channels/` for the original images and uint16 predictions, `float32/` for float32 predictions, see above), then pycytominer with the paper's feature list, then the copairs calls of `benchmark/1.0.calculate-map-cp.ipynb` on the two subset tables.
