@@ -29,13 +29,15 @@ _check_dye_set() {
     [[ " ${DYE_SETS} " == *" $1 "* ]] || { echo "ERROR: --dye_set must be one of: ${DYE_SETS}" >&2; exit 1; }
 }
 
-# _dye_set_attr NAME ATTR: prints one attribute of the dye set (stdlib only, no conda needed)
+# _dye_set_attr NAME ATTR: prints one attribute of the dye set
+# (runs in the conda env: the system python3 of a login node may be too old)
 _dye_set_attr() {
-    python3 -c "
+    ( _activate_conda
+      python -c "
 import sys; sys.path.insert(0, '${EXP_DIR}')
 from cpg0029_shared.dye_sets import get_dye_set
 v = getattr(get_dye_set('$1'), '$2')
-print(' '.join(v) if isinstance(v, list) else v)"
+print(' '.join(v) if isinstance(v, list) else v)" )
 }
 
 # _submit NAME LOG PARTITION CPUS MEM TIME GRES DEPENDENCY COMMAND

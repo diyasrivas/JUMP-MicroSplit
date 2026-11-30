@@ -38,7 +38,7 @@ from microsplit_reproducibility.configs.factory import (
     get_training_config,
 )
 from microsplit_reproducibility.configs.parameters.JUMP import get_microsplit_parameters
-from microsplit_reproducibility.datasets.common import create_lazy_datasets
+from microsplit_reproducibility.datasets.common import LOADERS, create_datasets
 from microsplit_reproducibility.utils.callbacks import get_callbacks
 
 
@@ -63,9 +63,14 @@ def parse_args():
     parser.add_argument("--train_grid_size", type=int, default=64,
                         help="Training grid size; larger means fewer patches per epoch")
     parser.add_argument("--val_fraction",  type=float, default=0.1)
-    parser.add_argument("--test_fraction", type=float, default=0.1)
+    parser.add_argument("--test_fraction", type=float, default=0.0,
+                        help="frames held out inside the training set; 0 because the "
+                             "held-out test set is built separately by 0_split.py")
+    parser.add_argument("--loader", choices=LOADERS, default="in_memory",
+                        help="in_memory: whole dataset in RAM (upstream MicroSplit, fast); "
+                             "lazy: read frames on demand (datasets too large for RAM)")
     parser.add_argument("--cache_size",    type=int,   default=64,
-                        help="LRU cache size in frames")
+                        help="LRU cache size in frames (lazy loader only)")
     parser.add_argument("--max_patches_per_epoch", type=int, default=45000,
                         help="Cap on patches per epoch (random with replacement); "
                              "0 = every grid patch of every frame (slow for big sets)")
@@ -118,6 +123,7 @@ def main():
     print(f"Batch size:      {args.batch_size}")
     print(f"Train grid size: {args.train_grid_size}")
     print(f"Test mode:       {args.test_mode}")
+    print(f"Data loader:     {args.loader}")
 
     train_data_config, val_data_config, _ = get_data_configs(
         channel_idx_list=CHANNELS,
@@ -130,7 +136,8 @@ def main():
         batch_size=args.batch_size,
     )
 
-    train_dset, val_dset, test_dset, data_stats = create_lazy_datasets(
+    train_dset, val_dset, test_dset, data_stats = create_datasets(
+        loader=args.loader,
         datapath=dataset_dir,
         channel_names=CHANNELS,
         train_grid_size=args.train_grid_size,
@@ -228,6 +235,10 @@ def main():
             entity=args.wandb_entity,
             project=args.wandb_project,
             name=run_name,
+            group="cpg0036",
+            job_type="train",
+            save_dir=dataset_dir,
+            config={"dataset_dir": dataset_dir, "channels": CHANNELS, "loader": args.loader},
         )
         print(f"Wandb run: {args.wandb_project}/{run_name}")
 

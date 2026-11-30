@@ -142,8 +142,13 @@ def _train_args(ds) -> argparse.Namespace:
     p.add_argument("--compile", action="store_true", help="torch.compile the inner LadderVAE")
     p.add_argument("--train_grid_size", type=int, default=64)
     p.add_argument("--val_fraction", type=float, default=0.1)
-    p.add_argument("--test_fraction", type=float, default=0.1)
-    p.add_argument("--cache_size", type=int, default=64, help="LRU cache size in frames")
+    p.add_argument("--test_fraction", type=float, default=0.0,
+                   help="0: the held-out test set is built separately by step 0")
+    p.add_argument("--loader", choices=("in_memory", "lazy"), default="in_memory",
+                   help="in_memory: whole dataset in RAM (upstream MicroSplit, fast); "
+                        "lazy: read frames on demand (datasets too large for RAM)")
+    p.add_argument("--cache_size", type=int, default=64,
+                   help="LRU cache size in frames (lazy loader only)")
     p.add_argument("--max_patches_per_epoch", type=int, default=45000,
                    help="patches sampled per epoch with replacement; 0 = full grid")
     p.add_argument("--max_val_frames", type=int, default=30, help="0 = all")
@@ -167,7 +172,7 @@ def train_main(name: str) -> None:
         get_model_config, get_optimizer_config, get_training_config,
     )
     from microsplit_reproducibility.configs.parameters.JUMP import get_microsplit_parameters
-    from microsplit_reproducibility.datasets.common import create_lazy_datasets
+    from microsplit_reproducibility.datasets.common import create_datasets
     from microsplit_reproducibility.utils.callbacks import get_callbacks
 
     ds = get_dye_set(name)
@@ -192,13 +197,14 @@ def train_main(name: str) -> None:
     check_val = 1 if args.test_mode else args.check_val_every_n_epoch
     print(f"Dye set:  {ds.label} ({ds.barcode})\nChannels: {channels}\nDataset:  {dataset_dir}")
     print(f"Epochs: {num_epochs}  batch: {args.batch_size}  grid: {args.train_grid_size}  "
-          f"test_mode: {args.test_mode}")
+          f"test_mode: {args.test_mode}  loader: {args.loader}")
 
     train_data_config, _, _ = get_data_configs(channel_idx_list=channels,
                                                train_grid_size=args.train_grid_size)
     experiment_params = get_microsplit_parameters(nm_path=noise_models_dir, channel_idx_list=channels,
                                                   batch_size=args.batch_size)
-    train_dset, val_dset, _, data_stats = create_lazy_datasets(
+    train_dset, val_dset, _, data_stats = create_datasets(
+        loader=args.loader,
         datapath=dataset_dir, channel_names=channels, train_grid_size=args.train_grid_size,
         val_grid_size=32, image_size=64,
         multiscale_lowres_count=train_data_config.multiscale_lowres_count,
@@ -261,7 +267,8 @@ def train_main(name: str) -> None:
             f"{os.path.basename(os.path.normpath(dataset_dir))}_{datetime.date.today():%Y%m%d}")
         logger = WandbLogger(entity=args.wandb_entity, project=args.wandb_project, name=run_name,
                              save_dir=dataset_dir, group="cpg0029", job_type="train",
-                             config={"dye_set": ds.name, "barcode": ds.barcode, "channels": channels})
+                             config={"dye_set": ds.name, "barcode": ds.barcode, "channels": channels,
+                                     "loader": args.loader})
         print(f"W&B run: {args.wandb_project}/{run_name}")
 
     trainer = Trainer(
@@ -279,10 +286,10 @@ def train_main(name: str) -> None:
 # Step 4: prediction + CellProfiler load_data
 # ---------------------------------------------------------------------------
 
-def write_load_data(ds, rows: list, output_dir: str) -> None:
+def write_load_data(ds, rows: list, output_dir: str, variant: str = "mmse") -> None:
     """Two LoadData CSVs over the predicted FOVs, in the authors' channel naming.
 
-    ``load_data_with_illum.csv``          unmixed channels from the MMSE predictions
+    ``load_data_with_illum.csv``          unmixed channels from this variant's predictions
     ``load_data_with_illum_original.csv`` unmixed channels from the raw images
     Raw-only channels (brightfield, phase, ...) point at the raw images in both.
     Illum columns are added only if the plate's illumination functions are on disk.
@@ -297,48 +304,39 @@ def write_load_data(ds, rows: list, output_dir: str) -> None:
         n = write_cellprofiler_load_data(
             rows, os.path.join(output_dir, fname), ds.barcode, str(ds.images_dir), ds.unmixed,
             illum_dir=illum_dir, predicted_dir=predicted, extra_raw_channels=ds.raw_only,
-            metadata_keys=LOAD_DATA_META_KEYS,
+            metadata_keys=LOAD_DATA_META_KEYS, variant=variant,
         )
-        print(f"{fname}: {n} rows")
-
-
-def _log_prediction(run, meta, channels: list, hours: float) -> None:
-    """Per-FOV PSNR / SSIM table and per-channel means of the whole plate."""
-    import wandb
-
-    if meta is not None and len(meta):
-        metric_cols = [f"{m}_{ch}" for ch in channels for m in ("psnr", "ssim")]
-        cols = [c for c in ["well", "site", "compound", "control_type", *metric_cols, "seconds"]
-                if c in meta.columns]
-        run.log({"per_fov_metrics": wandb.Table(dataframe=meta[cols])})
-        for ch in channels:
-            run.summary[f"mean_psnr_{ch}"] = float(meta[f"psnr_{ch}"].mean())
-            run.summary[f"mean_ssim_{ch}"] = float(meta[f"ssim_{ch}"].mean())
-        run.summary["fovs_predicted"] = len(meta)
-    run.summary["hours_this_job"] = round(hours, 2)
-    run.finish()
+        print(f"{variant} {fname}: {n} rows")
 
 
 def predict_main(name: str) -> None:
     import torch
     from microsplit_reproducibility.workflows.cellpainting import (
-        find_checkpoint, load_manifest, load_model_and_stats, manifest_rows_for_plate,
-        predict_manifest_fovs,
+        DEFAULT_POSTERIOR_SEED, find_checkpoint, load_manifest, load_model_and_stats,
+        manifest_rows_for_plate, predict_manifest_fovs, variant_output_dirs,
     )
+    from microsplit_reproducibility.workflows.cellpainting.manifest import completed_fovs
+    from microsplit_reproducibility.workflows.cellpainting.wandb_logging import log_prediction
 
     ds = get_dye_set(name)
     p = argparse.ArgumentParser(description=f"cpg0029 {ds.label}: MicroSplit prediction")
     p.add_argument("--manifest", default=str(ds.manifest_path))
     p.add_argument("--training_dir", default=str(ds.training_dir))
-    p.add_argument("--output_dir", default=str(ds.prediction_dir))
+    p.add_argument("--output_dir", default=str(ds.prediction_dir),
+                   help="Plate output dir; must contain {variant} when posterior samples are saved")
     p.add_argument("--checkpoint", default=None)
     p.add_argument("--mmse_count", type=int, default=50)
+    p.add_argument("--num_posterior_samples", type=int, default=0,
+                   help="posterior samples saved as datasets sample_0 ... besides the MMSE")
+    p.add_argument("--posterior_seed", type=int, default=DEFAULT_POSTERIOR_SEED,
+                   help="run seed; each FOV's posterior seeds are derived from it")
     p.add_argument("--batch_size", type=int, default=256, help="tiles per forward pass")
     p.add_argument("--autocast", action="store_true", help="bfloat16 autocast on CUDA")
     p.add_argument("--grid_size", type=int, default=32)
     p.add_argument("--max_fovs", type=int, default=0, help="only the first N FOVs (0 = all)")
     p.add_argument("--no_resume", action="store_true")
-    p.add_argument("--save_float32", action="store_true")
+    p.add_argument("--save_uint16", action="store_true",
+                   help="clip and save uint16 TIFFs instead of float32")
     p.add_argument("--load_data_only", action="store_true",
                    help="skip prediction, only (re)write the load_data CSVs")
     _add_wandb_args(p)
@@ -353,36 +351,42 @@ def predict_main(name: str) -> None:
         sys.exit(1)
     if args.max_fovs > 0:
         rows = rows.head(args.max_fovs)
+    output_dirs = variant_output_dirs(args.output_dir, (), args.num_posterior_samples)
 
     if not args.load_data_only:
         checkpoint = args.checkpoint or find_checkpoint(args.training_dir)
+        dtype = "uint16" if args.save_uint16 else "float32"
         print(f"Dye set:    {ds.label} ({ds.barcode})\nChannels:   {ds.channels}")
-        print(f"Output:     {args.output_dir}\nCheckpoint: {checkpoint}")
-        print(f"MMSE: {args.mmse_count}  tiles/batch: {args.batch_size}  autocast: {args.autocast}")
+        print(f"Output:     {', '.join(output_dirs.values())}\nCheckpoint: {checkpoint}")
+        print(f"MMSE: {args.mmse_count}  posterior samples: {args.num_posterior_samples}  "
+              f"tiles/batch: {args.batch_size}  autocast: {args.autocast}  dtype: {dtype}")
         model, stats = load_model_and_stats(args.training_dir, checkpoint, channel_names=ds.channels)
-        run = _wandb_init(args, ds, "predict", "predict", args.output_dir, {
-            "checkpoint": checkpoint, "mmse_count": args.mmse_count, "batch_size": args.batch_size,
+        run = _wandb_init(args, ds, "predict", "predict", output_dirs["mmse"], {
+            "checkpoint": checkpoint, "mmse_count": args.mmse_count,
+            "num_posterior_samples": args.num_posterior_samples, "posterior_seed": args.posterior_seed,
+            "dtype": dtype, "batch_size": args.batch_size,
             "autocast": args.autocast, "grid_size": args.grid_size, "test_fovs": len(rows),
-            "output_dir": args.output_dir,
+            "output_dirs": output_dirs,
         })
         t0 = time.time()
-        meta = predict_manifest_fovs(
-            rows, model, stats, ds.channels, args.output_dir,
+        metas = predict_manifest_fovs(
+            rows, model, stats, ds.channels, output_dirs,
             mmse_count=args.mmse_count, batch_size=args.batch_size, use_autocast=args.autocast,
-            grid_size=args.grid_size, save_float32=args.save_float32, resume=not args.no_resume,
+            grid_size=args.grid_size, save_uint16=args.save_uint16, resume=not args.no_resume,
+            posterior_seed=args.posterior_seed, fov_key_prefix=ds.barcode,
         )
         hours = (time.time() - t0) / 3600
         print(f"Prediction done in {hours:.2f} h")
         if run is not None:
-            _log_prediction(run, meta, ds.channels, hours)
+            log_prediction(run, metas, ds.channels, hours)
 
-    meta_path = os.path.join(args.output_dir, "metadata.csv")
-    if not os.path.isfile(meta_path):
-        print(f"ERROR: {meta_path} not found", file=sys.stderr)
-        sys.exit(1)
-    done = pd.read_csv(meta_path, usecols=["well", "site"])
-    done = set(zip(done.well.astype(str), done.site.astype(int)))
-    predicted_rows = [r for r in rows.to_dict("records") if (str(r["well"]), int(r["site"])) in done]
-    if len(predicted_rows) < len(rows):
-        print(f"WARNING: {len(rows) - len(predicted_rows)} of {len(rows)} test FOVs not predicted yet")
-    write_load_data(ds, predicted_rows, args.output_dir)
+    for variant, plate_dir in output_dirs.items():
+        meta_path = os.path.join(plate_dir, "metadata.csv")
+        if not os.path.isfile(meta_path):
+            print(f"ERROR: {meta_path} not found", file=sys.stderr)
+            sys.exit(1)
+        done = completed_fovs(meta_path)
+        predicted_rows = [r for r in rows.to_dict("records") if (str(r["well"]), int(r["site"])) in done]
+        if len(predicted_rows) < len(rows):
+            print(f"WARNING: {variant}: {len(rows) - len(predicted_rows)} of {len(rows)} test FOVs not predicted yet")
+        write_load_data(ds, predicted_rows, plate_dir, variant)

@@ -23,6 +23,15 @@ TEST_ROLES = ("test_perturbation", "test_negcon")
 PATH_PREFIX = "path_"
 
 
+def prediction_file(variant: str, well: str, site: int, channel: str) -> str:
+    """Path of one predicted image relative to its plate folder.
+
+    ``mmse/mmse_{well}_s{site:02d}_{channel}.tif`` for the MMSE, and
+    ``sample_K/sample_K_{well}_s{site:02d}_{channel}.tif`` for posterior sample K.
+    """
+    return os.path.join(variant, f"{variant}_{well}_s{int(site):02d}_{channel}.tif")
+
+
 def channel_path_column(channel: str) -> str:
     """Name of the manifest column holding the image path of ``channel``."""
     return f"{PATH_PREFIX}{channel}"
@@ -90,13 +99,14 @@ def write_cellprofiler_load_data(
     predicted_dir: Optional[str] = None,
     extra_raw_channels: Optional[Dict[str, int]] = None,
     metadata_keys: Sequence[str] = (),
+    variant: str = "mmse",
 ) -> int:
     """Write a CellProfiler LoadData CSV in the JUMP ``load_data_with_illum`` layout.
 
     For every row (needs ``well``, ``site``, ``image_prefix``) writes
     ``URL_Orig{Channel}`` for each channel in ``channel_mapping`` — pointing at
-    the MMSE prediction ``predicted_dir/mmse/mmse_{well}_s{site:02d}_{Channel}.tif``
-    when ``predicted_dir`` is given, otherwise at the raw tiff — plus
+    the prediction ``predicted_dir/{variant}/{variant}_{well}_s{site:02d}_{Channel}.tif``
+    (``variant`` is ``mmse`` or ``sample_K``) when ``predicted_dir`` is given, otherwise at the raw tiff — plus
     ``URL_Orig{Channel}`` for ``extra_raw_channels`` (e.g. brightfield, always
     raw) and ``URL_Illum{Channel}`` for every channel when ``illum_dir`` is given
     (``{illum_dir}/{barcode}_Illum{Channel}.npy``). ``Metadata_Plate``,
@@ -127,7 +137,7 @@ def write_cellprofiler_load_data(
                     rec[f"URL_Illum{ch}"] = os.path.join(illum_dir, f"{barcode}_Illum{ch}.npy")
             for ch, idx in channel_mapping.items():
                 if predicted_dir:
-                    rec[f"URL_Orig{ch}"] = os.path.join(predicted_dir, "mmse", f"mmse_{well}_s{site:02d}_{ch}.tif")
+                    rec[f"URL_Orig{ch}"] = os.path.join(predicted_dir, prediction_file(variant, well, site, ch))
                 else:
                     rec[f"URL_Orig{ch}"] = os.path.join(raw_images_dir, f"{prefix}-ch{idx}sk1fk1fl1.tiff")
             for ch, idx in extra_raw_channels.items():
@@ -140,3 +150,78 @@ def write_cellprofiler_load_data(
             w.writerow(rec)
             n += 1
     return n
+
+
+def write_load_data_from_manifest(
+    rows: Iterable[Mapping],
+    out_csv: str,
+    image_names: Mapping[str, str],
+    metadata_columns: Mapping[str, str],
+    predicted_dir: Optional[str] = None,
+    illum_files: Optional[Mapping[str, str]] = None,
+    variant: str = "mmse",
+) -> int:
+    """Write a CellProfiler LoadData CSV for manifests with ``path_{channel}`` columns.
+
+    Used by the datasets whose files do not follow the Opera Phenix naming
+    (cpg0036, cpg0039). Columns follow the authors' ``load_data_with_illum.csv``:
+    ``URL_{illum name}`` first, then ``URL_{image name}``, then ``Metadata_*``.
+
+    Parameters
+    ----------
+    rows : iterable of mapping
+        Manifest rows of one plate (need ``well``, ``site`` and ``path_{channel}``).
+    out_csv : str
+        Output path.
+    image_names : mapping
+        Manifest channel -> CellProfiler image name, e.g. ``{"DNA": "OrigDNA"}``.
+        The column is ``URL_{image name}``.
+    metadata_columns : mapping
+        CellProfiler metadata tag -> manifest column, e.g. ``{"Plate": "plate_id"}``.
+    predicted_dir : str, optional
+        If given, image columns point at the predictions
+        ``{predicted_dir}/{variant}/{variant}_{well}_s{site:02d}_{channel}.tif``;
+        otherwise at the raw images of the manifest.
+    illum_files : mapping, optional
+        CellProfiler illumination image name -> ``.npy`` path, the same for every
+        row (one plate), e.g. ``{"IllumDNA": ".../B1001_R1_IllumDNA.npy"}``.
+    variant : str, default="mmse"
+        Predicted dataset the image columns point at (``mmse`` or ``sample_K``).
+
+    Returns
+    -------
+    int
+        Number of rows written.
+    """
+    illum_files = dict(illum_files or {})
+    cols = [f"URL_{name}" for name in illum_files]
+    cols += [f"URL_{name}" for name in image_names.values()]
+    cols += [f"Metadata_{tag}" for tag in metadata_columns]
+
+    n = 0
+    Path(out_csv).parent.mkdir(parents=True, exist_ok=True)
+    with open(out_csv, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=cols)
+        w.writeheader()
+        for r in rows:
+            well, site = str(r["well"]), int(r["site"])
+            rec = {f"URL_{name}": path for name, path in illum_files.items()}
+            for ch, name in image_names.items():
+                if predicted_dir:
+                    rec[f"URL_{name}"] = os.path.join(predicted_dir, prediction_file(variant, well, site, ch))
+                else:
+                    rec[f"URL_{name}"] = r[channel_path_column(ch)]
+            for tag, column in metadata_columns.items():
+                rec[f"Metadata_{tag}"] = r.get(column, "")
+            w.writerow(rec)
+            n += 1
+    return n
+
+
+def predicted_manifest_rows(rows: pd.DataFrame, output_dir: str) -> List[Dict]:
+    """Manifest rows (as dicts) whose FOV is already in ``output_dir/metadata.csv``."""
+    done = completed_fovs(os.path.join(output_dir, "metadata.csv"))
+    predicted = [r for r in rows.to_dict("records") if (str(r["well"]), int(r["site"])) in done]
+    if len(predicted) < len(rows):
+        print(f"WARNING: {len(rows) - len(predicted)} of {len(rows)} test FOVs not predicted yet")
+    return predicted

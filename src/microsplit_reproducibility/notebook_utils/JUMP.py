@@ -7,9 +7,13 @@ from careamics.lightning import VAEModule
 from microsplit_reproducibility.datasets import SplittingDataset
 
 def load_pretrained_model(model: VAEModule, ckpt_path):
-    ckpt_dict = torch.load(ckpt_path)
-    ckpt_dict['state_dict'] = {'model.' + k: v for k, v in ckpt_dict['state_dict'].items()}
-    model.load_state_dict(ckpt_dict['state_dict'], strict=False)
+    ckpt_dict = torch.load(ckpt_path, map_location="cpu")
+    # torch.compile during training stores keys as "model._orig_mod.<name>";
+    # older checkpoints hold the bare LadderVAE keys without the "model." prefix.
+    state_dict = {k.replace('_orig_mod.', ''): v for k, v in ckpt_dict['state_dict'].items()}
+    if not any(k.startswith('model.') for k in state_dict):
+        state_dict = {'model.' + k: v for k, v in state_dict.items()}
+    model.load_state_dict(state_dict, strict=True)
     print(f"Loaded model from {ckpt_path}")
 
 def get_all_channel_list(target_channel_list):

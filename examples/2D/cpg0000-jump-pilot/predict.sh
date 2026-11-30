@@ -1,6 +1,7 @@
 #!/bin/bash
 # Step 4 for cpg0000-jump-pilot: one SLURM job per benchmark plate, predicting only the
-# test FOVs listed in the split manifest. MMSE-50, no posterior samples.
+# test FOVs listed in the split manifest. MMSE-50; with --num_posterior N also N posterior
+# samples, each written as its own dataset ({variant} in --output_dir). float32 TIFFs.
 #
 # Usage:
 #   ./predict.sh --design gene_subset --cell_line A549 --slurm      # all 20 benchmark plates of A549
@@ -14,11 +15,15 @@
 #   --plate_dir DIR          Process a single plate directory (default: every plate in the manifest)
 #   --data_dir DIR           (default: /project/cell_paint_mono)
 #   --dataset_base DIR       (default: /project/cell_paint_mono/training_datasets)
-#   --output_dir DIR         (default: /project/cell_paint_mono/predictions/cpg0000-jump-pilot/{design})
+#   --output_dir DIR         (default: /project/cell_paint_mono/predictions/cpg0000-jump-pilot/{design});
+#                            must contain {variant} with --num_posterior > 0; logs then go to {variant}=logs
 #   --mmse_count N           (default: 50)
 #   --num_posterior N        Posterior samples to save (default: 0)
+#   --save_uint16            Save uint16 TIFFs instead of float32
+#   --wandb_project NAME     (default: JUMP-MicroSplit)
 #   --batch_size N           Tiles per forward pass (default: 256)
 #   --no_autocast            Disable bfloat16 autocast
+#   --no_wandb               Disable W&B logging (the benchmark never logs)
 #   --max_fovs N             Limit FOVs per plate, 0 = all (default: 0)
 #   --benchmark              Run 1 FOV of the first plate interactively and report s/FOV
 #   --slurm                  Submit as SLURM jobs
@@ -43,8 +48,11 @@ DATASET_BASE="/project/cell_paint_mono/training_datasets"
 OUTPUT_DIR=""
 MMSE_COUNT=50
 NUM_POSTERIOR=0
+DTYPE_FLAG=""
+WANDB_PROJECT="JUMP-MicroSplit"
 BATCH_SIZE=256
 AUTOCAST_FLAG="--autocast"
+WANDB_FLAG=""
 MAX_FOVS=0
 BENCHMARK=false
 SLURM_MODE=false
@@ -66,8 +74,11 @@ while [[ $# -gt 0 ]]; do
         --output_dir)    OUTPUT_DIR="$2";      shift 2 ;;
         --mmse_count)    MMSE_COUNT="$2";      shift 2 ;;
         --num_posterior) NUM_POSTERIOR="$2";   shift 2 ;;
+        --save_uint16)   DTYPE_FLAG="--save_uint16"; shift ;;
+        --wandb_project) WANDB_PROJECT="$2";   shift 2 ;;
         --batch_size)    BATCH_SIZE="$2";      shift 2 ;;
         --no_autocast)   AUTOCAST_FLAG="";     shift ;;
+        --no_wandb)      WANDB_FLAG="--no_wandb"; shift ;;
         --max_fovs)      MAX_FOVS="$2";        shift 2 ;;
         --benchmark)     BENCHMARK=true;       shift ;;
         --slurm)         SLURM_MODE=true;      shift ;;
@@ -76,7 +87,7 @@ while [[ $# -gt 0 ]]; do
         --time)          SLURM_TIME="$2";      shift 2 ;;
         --mem)           SLURM_MEM="$2";       shift 2 ;;
         --dependency)    DEPENDENCY_JOBS="$2"; shift 2 ;;
-        --help) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --help) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "ERROR: Unknown option: $1" >&2; exit 1 ;;
     esac
 done
@@ -88,6 +99,12 @@ done
 [[ -f "$MANIFEST" ]] || { echo "ERROR: manifest not found: ${MANIFEST} (run datasets.sh first)" >&2; exit 1; }
 [[ -z "$OUTPUT_DIR" ]] && OUTPUT_DIR="/project/cell_paint_mono/predictions/cpg0000-jump-pilot/${DESIGN}"
 TRAINING_DIR="${DATASET_BASE}/training_dataset_cpg0000_${DESIGN}_${CELL_LINE}"
+if [[ "$OUTPUT_DIR" == *"{variant}"* ]]; then
+    LOG_BASE="${OUTPUT_DIR//\{variant\}/logs}"
+else
+    [[ "$NUM_POSTERIOR" -gt 0 ]] && { echo "ERROR: --output_dir must contain {variant} with --num_posterior > 0" >&2; exit 1; }
+    LOG_BASE="${OUTPUT_DIR}/logs"
+fi
 
 _activate_conda() {
     for CONDA_PATH in \
@@ -122,8 +139,8 @@ if [[ "$BENCHMARK" == true ]]; then
     echo "Timing benchmark: 1 FOV of $(basename "${PLATE_DIRS[0]}") (batch ${BATCH_SIZE}, autocast=${AUTOCAST_FLAG:-off})" >&2
     python "${PYTHON_SCRIPT}" --plate_dir "${PLATE_DIRS[0]}" --training_dir "${TRAINING_DIR}" \
         --output_dir "${OUTPUT_DIR}/_benchmark" --manifest "${MANIFEST}" --cell_line "${CELL_LINE}" \
-        --mmse_count "${MMSE_COUNT}" --num_posterior_samples 0 --batch_size "${BATCH_SIZE}" ${AUTOCAST_FLAG} \
-        --max_fovs 1 --no_resume --data_dir "${DATA_DIR}"
+        --mmse_count "${MMSE_COUNT}" --num_posterior_samples "${NUM_POSTERIOR}" ${DTYPE_FLAG} --batch_size "${BATCH_SIZE}" ${AUTOCAST_FLAG} \
+        --max_fovs 1 --no_resume --no_wandb --data_dir "${DATA_DIR}"
     exit 0
 fi
 
@@ -132,6 +149,8 @@ echo "cpg0000 predict | ${DESIGN} | ${CELL_LINE} | ${#PLATE_DIRS[@]} plates | mm
 echo "  manifest:     ${MANIFEST}" >&2
 echo "  training_dir: ${TRAINING_DIR}" >&2
 echo "  output_dir:   ${OUTPUT_DIR}/${CELL_LINE}" >&2
+echo "  logs:         ${LOG_BASE}/${CELL_LINE}" >&2
+echo "  dtype:        ${DTYPE_FLAG:+uint16}${DTYPE_FLAG:-float32} | W&B project: ${WANDB_PROJECT}" >&2
 echo "================================================================================" >&2
 
 DEPENDENCY_DIRECTIVE=""
@@ -140,8 +159,8 @@ DEPENDENCY_DIRECTIVE=""
 SUBMITTED=()
 for PD in "${PLATE_DIRS[@]}"; do
     PNAME=$(basename "$PD")
-    LOG_DIR="${OUTPUT_DIR}/logs/${CELL_LINE}"; mkdir -p "${LOG_DIR}"
-    CMD="python ${PYTHON_SCRIPT} --plate_dir ${PD} --training_dir ${TRAINING_DIR} --output_dir ${OUTPUT_DIR} --manifest ${MANIFEST} --cell_line ${CELL_LINE} --mmse_count ${MMSE_COUNT} --num_posterior_samples ${NUM_POSTERIOR} --batch_size ${BATCH_SIZE} ${AUTOCAST_FLAG} --max_fovs ${MAX_FOVS} --metadata_file ${METADATA_FILE} --data_dir ${DATA_DIR}"
+    LOG_DIR="${LOG_BASE}/${CELL_LINE}"; mkdir -p "${LOG_DIR}"
+    CMD="python ${PYTHON_SCRIPT} --plate_dir ${PD} --training_dir ${TRAINING_DIR} --output_dir ${OUTPUT_DIR} --manifest ${MANIFEST} --design ${DESIGN} --cell_line ${CELL_LINE} --mmse_count ${MMSE_COUNT} --num_posterior_samples ${NUM_POSTERIOR} ${DTYPE_FLAG} --batch_size ${BATCH_SIZE} ${AUTOCAST_FLAG} ${WANDB_FLAG} --wandb_project ${WANDB_PROJECT} --max_fovs ${MAX_FOVS} --metadata_file ${METADATA_FILE} --data_dir ${DATA_DIR}"
     if [[ "$SLURM_MODE" == false ]]; then
         _activate_conda
         eval "${CMD}"
@@ -175,4 +194,4 @@ EOF
     SUBMITTED+=("${JOB_ID}")
     echo "  Submitted job ${JOB_ID}: ${PNAME}" >&2
 done
-[[ "$SLURM_MODE" == true ]] && { echo "Submitted: ${#SUBMITTED[@]} jobs" >&2; echo "${SUBMITTED[*]//\ /:}"; }
+[[ "$SLURM_MODE" == true ]] && { echo "Submitted: ${#SUBMITTED[@]} jobs" >&2; (IFS=:; echo "${SUBMITTED[*]}"); }

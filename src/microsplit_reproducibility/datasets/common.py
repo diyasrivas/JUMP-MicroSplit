@@ -32,6 +32,9 @@ def create_train_val_datasets(
     val_config: DatasetConfig,
     test_config: DatasetConfig,
     load_data_func: Callable[..., NDArray],
+    val_fraction: float = 0.05,
+    test_fraction: float = 0.0,
+    build_test: bool = True,
 ) -> tuple[SplittingDataset, SplittingDataset, SplittingDataset, tuple[float, float]]:
     if train_config.data_type in [
         DataType.TavernaSox2Golgi,
@@ -54,8 +57,8 @@ def create_train_val_datasets(
         train_config,
         datapath,
         load_data_fn=load_data_func,
-        val_fraction=0.05,
-        test_fraction=0.0,
+        val_fraction=val_fraction,
+        test_fraction=test_fraction,
     )
     max_val = train_data.get_max_val()
     val_config.max_val = max_val
@@ -66,21 +69,24 @@ def create_train_val_datasets(
         val_config,
         datapath,
         load_data_fn=load_data_func,
-        val_fraction=0.05,
-        test_fraction=0.0,
+        val_fraction=val_fraction,
+        test_fraction=test_fraction,
     )
     test_config.max_val = max_val
-    test_data = dataset_class(
-        test_config,
-        datapath,
-        load_data_fn=load_data_func,
-        val_fraction=0.05,
-        test_fraction=0.0,
-    )
+    test_data = None
+    if build_test:
+        test_data = dataset_class(
+            test_config,
+            datapath,
+            load_data_fn=load_data_func,
+            val_fraction=val_fraction,
+            test_fraction=test_fraction,
+        )
     mean_val, std_val = train_data.compute_mean_std()
     train_data.set_mean_std(mean_val, std_val)
     val_data.set_mean_std(mean_val, std_val)
-    test_data.set_mean_std(mean_val, std_val)
+    if test_data is not None:
+        test_data.set_mean_std(mean_val, std_val)
     data_stats = train_data.get_mean_std()
 
     # NOTE: "input" mean & std are computed over the entire dataset and repeated for each channel.
@@ -95,6 +101,116 @@ def create_train_val_datasets(
     )
 
     return train_data, val_data, test_data, data_stats
+
+
+LOADERS = ("in_memory", "lazy")
+
+
+def create_in_memory_datasets(
+    datapath: str,
+    channel_names: List[str],
+    train_grid_size: int = 64,
+    val_grid_size: int = 32,
+    image_size: int = 64,
+    multiscale_lowres_count: int = 3,
+    val_fraction: float = 0.1,
+    test_fraction: float = 0.1,
+    cache_size: int = 64,
+    enable_rotation: bool = True,
+) -> tuple[SplittingDataset, SplittingDataset, SplittingDataset, tuple]:
+    """Create train/val/test datasets held in memory, as upstream MicroSplit does.
+
+    Reads every image once, splits the frames with the same rule as
+    :func:`create_lazy_datasets` (so both loaders use the same frames), and builds
+    ``LCMultiChDloader`` datasets, which compute the low-resolution copies once at
+    start-up. Arguments and return value match :func:`create_lazy_datasets`.
+
+    Parameters
+    ----------
+    datapath : str
+        Dataset folder with one sub-folder per channel plus ``combined``.
+    channel_names : list of str
+        Target channel names, in model order.
+    train_grid_size : int
+        Grid size for training.
+    val_grid_size : int
+        Grid size for validation and test.
+    image_size : int
+        Patch size (H = W).
+    multiscale_lowres_count : int
+        Number of resolution scales.
+    val_fraction, test_fraction : float
+        Fractions of frames for validation and test.
+    cache_size : int
+        Ignored; kept so the call matches :func:`create_lazy_datasets`.
+    enable_rotation : bool
+        Rotation augmentation during training.
+
+    Returns
+    -------
+    tuple
+        ``(train_dset, val_dset, test_dset, data_stats)``; ``test_dset`` is None
+        when ``test_fraction`` is 0.
+    """
+    from microsplit_reproducibility.configs.data.JUMP import get_data_configs
+    from microsplit_reproducibility.datasets.JUMP import load_jump_stack, split_jump_stack
+
+    train_config, val_config, test_config = get_data_configs(
+        channel_idx_list=list(channel_names), train_grid_size=train_grid_size
+    )
+    shared = dict(image_size=[image_size, image_size],
+                  multiscale_lowres_count=multiscale_lowres_count)
+    train_config = train_config.model_copy(update={**shared, "train_aug_rotate": enable_rotation})
+    val_config = val_config.model_copy(update={**shared, "grid_size": val_grid_size})
+    test_config = test_config.model_copy(update={**shared, "grid_size": val_grid_size})
+
+    print(f"[InMemory] Loading {datapath} ...", flush=True)
+    data = load_jump_stack(datapath, list(channel_names))
+    print(f"[InMemory] Loaded {data.shape} ({data.nbytes / 1e9:.1f} GB)", flush=True)
+
+    def load_split(data_config, datadir, datasplit_type, val_fraction=None,
+                   test_fraction=None, **kwargs):
+        return split_jump_stack(data, datasplit_type, val_fraction, test_fraction)
+
+    datasets = create_train_val_datasets(
+        datapath, train_config, val_config, test_config, load_split,
+        val_fraction=val_fraction, test_fraction=test_fraction, build_test=test_fraction > 0,
+    )
+    del data
+    train_dset, val_dset, test_dset, _ = datasets
+    n_test = test_dset.get_num_frames() if test_dset is not None else 0
+    print(f"[InMemory] Split: train={train_dset.get_num_frames()}, "
+          f"val={val_dset.get_num_frames()}, test={n_test}", flush=True)
+    return datasets
+
+
+def create_datasets(loader: str, **kwargs) -> tuple:
+    """Create train/val/test datasets with the chosen loader.
+
+    Parameters
+    ----------
+    loader : str
+        ``"in_memory"`` (upstream MicroSplit: everything in RAM, fastest; use when
+        the dataset fits in memory) or ``"lazy"`` (frames read from disk on demand
+        with an LRU cache; for datasets too large for RAM).
+    **kwargs
+        Passed to :func:`create_in_memory_datasets` or :func:`create_lazy_datasets`.
+
+    Returns
+    -------
+    tuple
+        ``(train_dset, val_dset, test_dset, data_stats)``.
+
+    Raises
+    ------
+    ValueError
+        If ``loader`` is not one of :data:`LOADERS`.
+    """
+    if loader == "in_memory":
+        return create_in_memory_datasets(**kwargs)
+    if loader == "lazy":
+        return create_lazy_datasets(**kwargs)
+    raise ValueError(f"loader must be one of {LOADERS}, got {loader!r}")
 
 
 def create_lazy_datasets(
@@ -219,8 +335,8 @@ def create_lazy_datasets(
     )
     val_dset.set_mean_std(mean_dict, std_dict)
 
-    # Create test dataset (same as val)
-    test_dset = LazyLCDataset(
+    # Create test dataset (same as val); None when there are no test frames
+    test_dset = None if not test_idx else LazyLCDataset(
         channel_dirs=channel_dirs,
         file_list=file_list,
         frame_indices=test_idx,
@@ -235,7 +351,8 @@ def create_lazy_datasets(
         max_val=max_val,
         cache_size=cache_size,
     )
-    test_dset.set_mean_std(mean_dict, std_dict)
+    if test_dset is not None:
+        test_dset.set_mean_std(mean_dict, std_dict)
 
     # Build data_stats in the format expected by the training pipeline
     data_stats = (

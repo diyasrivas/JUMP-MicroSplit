@@ -14,6 +14,7 @@
 #                      (e.g. /project/cell_paint_mono/training_datasets/training_dataset_cpg0036_allsites_HepG2)
 #   --slurm            Submit as SLURM jobs
 #   --partition NAME   SLURM GPU partition (default: dgx)
+#   --gres GRES        SLURM GPU resource (default: gpu:18gb:1)
 #   --time HH:MM:SS    SLURM walltime (default: 4:00:00)
 #   --mem XG           SLURM memory (default: 32G)
 #   --dependency JOBS  Colon-separated job IDs to depend on
@@ -33,13 +34,14 @@ SLURM_PARTITION="dgx"
 SLURM_TIME="4:00:00"
 SLURM_MEM="32G"
 SLURM_CPUS=4
-SLURM_GRES="gpu:71gb:1"
+SLURM_GRES="gpu:18gb:1"
 
 while [[ $# -gt 0 ]]; do
     case $1 in
         --dataset_dir)  DATASET_DIR="$2"; shift 2 ;;
         --slurm)        SLURM_MODE=true;  shift ;;
         --partition)    SLURM_PARTITION="$2"; shift 2 ;;
+        --gres)         SLURM_GRES="$2"; shift 2 ;;
         --time)         SLURM_TIME="$2";  shift 2 ;;
         --mem)          SLURM_MEM="$2";   shift 2 ;;
         --dependency)   DEPENDENCY_JOBS="$2"; shift 2 ;;
@@ -130,5 +132,5 @@ done
 
 if [[ "$SLURM_MODE" == true ]]; then
     echo "Submitted ${#SUBMITTED[@]} jobs" >&2
-    echo "${SUBMITTED[*]//\ /:}"
+    (IFS=:; echo "${SUBMITTED[*]}")
 fi
