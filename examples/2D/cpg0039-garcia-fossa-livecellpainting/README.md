@@ -54,11 +54,28 @@ D=/project/cell_paint_mono/training_datasets/training_dataset_cpg0039_Huh7
 # 4a   timing benchmark: 1 FOV interactively on a GPU node
 ./predict.sh --benchmark
 
-# 4b   prediction of the test FOVs, one job per plate, MMSE-50, no posterior samples
+# 4b   prediction of the test FOVs, one job per plate, MMSE-50 only (posterior samples: see below)
 ./predict.sh --slurm
 ```
 
-Prediction output per plate: `mmse/mmse_{well}_s{site:02d}_{channel}.tif`, `metadata.csv` (one row per FOV with the manifest fields, raw image paths and PSNR / SSIM; appended as each FOV finishes, so rerunning a plate resumes) and `metrics_summary.csv`.
+Prediction output per plate: `mmse/mmse_{well}_s{site:02d}_{channel}.tif`, `metadata.csv` (one row per FOV with the manifest fields, raw image paths and per-channel CARE-PSNR; appended as each FOV finishes, so rerunning a plate resumes), `metrics_summary.csv`, and two CellProfiler inputs: `load_data_with_illum.csv` (MMSE images) and `load_data_with_illum_original.csv` (raw images).
+
+### MMSE only, or MMSE + posterior samples
+
+By default `predict.sh` saves only the MMSE prediction (the mean of 50 posterior samples). To also save individual posterior samples, pass `--num_posterior N` and put `{variant}` in `--output_dir`. The last round of experiments saved 5:
+
+```bash
+./predict.sh --slurm --num_posterior 5 \
+    --output_dir '/project/cell_paint_mono/predictions_posterior/{variant}/cpg0039-garcia-fossa-livecellpainting'
+```
+
+`{variant}` is replaced by `mmse`, `sample_0`, ..., `sample_4`, so every variant is its own dataset tree (`predictions_posterior/sample_0/cpg0039-garcia-fossa-livecellpainting/Huh7/{plate_id}/sample_0/...`) with its own `metadata.csv`, `metrics_summary.csv` and `load_data` CSVs; logs go to `predictions_posterior/logs/cpg0039-garcia-fossa-livecellpainting/`. The saved samples are the first N of the 50 MMSE samples, seeded per FOV, so they are reproducible. To compute the paper metrics on one variant: `../paper_metrics/compute_metrics.sh --models "cpg0039/Huh7" --predictions_root /project/cell_paint_mono/predictions_posterior/sample_0`.
+
+### float32 or uint16
+
+Predictions are saved as float32 TIFFs by default, as in upstream MicroSplit. `--save_uint16` clips them to 0-65535 and saves uint16 instead, which takes half the disk space.
+
+If you keep float32, run CellProfiler with the float32 pipelines in CellPaintMONO, [`cellprofiler_pipelines/float32/cpg0039`](https://github.com/juglab/CellPaintMONO/tree/main/cellprofiler_pipelines/float32/cpg0039). CellProfiler divides uint16 images by 65535 when it loads them but loads float32 images unchanged; these pipelines add one ImageMath module per predicted channel that applies the same rescaling. They expect the predicted images as `<name>Float32` LoadData columns (e.g. `FileName_OrigDNAFloat32`), which the `load_data` CSVs written here do not have: CellPaintMONO's `scripts/hpc/cellprofiler_runs/` (`plan.py`, `make_load_data.py`) builds the LoadData CSVs from them, renames those columns and picks `float32/` or `biological_channels/` from the dtype of the TIFFs. The original images and uint16 predictions go through [`cellprofiler_pipelines/biological_channels/cpg0039`](https://github.com/juglab/CellPaintMONO/tree/main/cellprofiler_pipelines/biological_channels/cpg0039), never through `float32/`, which would divide them by 65535 twice.
 
 ## Scripts
 

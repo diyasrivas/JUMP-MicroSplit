@@ -62,6 +62,23 @@ TR=$(./train.sh --dependency "$NM")                     # step 3, 100 epochs, W&
 ./predict.sh --dependency "$TR"                         # step 4, MMSE 50 + load_data
 ```
 
+### MMSE only, or MMSE + posterior samples
+
+By default `predict.sh` saves only the MMSE prediction (the mean of 50 posterior samples). To also save individual posterior samples, pass `--num_posterior_samples N` and a `--predictions_root` that contains `{variant}`. The last round of experiments saved 5:
+
+```bash
+./predict.sh --dependency "$TR" --num_posterior_samples 5 \
+    --predictions_root '/project/cell_paint_mono/predictions_posterior/{variant}'
+```
+
+`{variant}` is replaced by `mmse`, `sample_0`, ..., `sample_4`, so every variant is its own dataset tree (`predictions_posterior/sample_0/cpg0029-chroma-pilot/<dye_set>/<barcode>/sample_0/...`) with its own `metadata.csv`, `metrics_summary.csv` and `load_data` CSVs; logs go to `predictions_posterior/logs/`. The saved samples are the first N of the 50 MMSE samples, seeded per FOV, so they are reproducible. To compute the paper metrics on one variant: `../../paper_metrics/compute_metrics.sh --models "cpg0029/phalloidin_400ls" --predictions_root /project/cell_paint_mono/predictions_posterior/sample_0`.
+
+### float32 or uint16
+
+Predictions are saved as float32 TIFFs by default, as in upstream MicroSplit. `--save_uint16` (passed through to `4_predict.py`) clips them to 0-65535 and saves uint16 instead, which takes half the disk space.
+
+If you keep float32, run CellProfiler with the float32 pipelines in CellPaintMONO, [`cellprofiler_pipelines/float32/cpg0029`](https://github.com/juglab/CellPaintMONO/tree/main/cellprofiler_pipelines/float32/cpg0029) (one illumination and one analysis pipeline per batch). CellProfiler divides uint16 images by 65535 when it loads them but loads float32 images unchanged; these pipelines add one ImageMath module per predicted channel that applies the same rescaling. They expect the predicted images as `<name>Float32` LoadData columns (e.g. `FileName_OrigDNAFloat32`), which the `load_data` CSVs written here do not have: CellPaintMONO's `scripts/hpc/cellprofiler_runs/` (`plan.py`, `make_load_data.py`) builds the LoadData CSVs from them, renames those columns and picks `float32/` or `biological_channels/` from the dtype of the TIFFs. The original images and uint16 predictions go through [`cellprofiler_pipelines/biological_channels/cpg0029`](https://github.com/juglab/CellPaintMONO/tree/main/cellprofiler_pipelines/biological_channels/cpg0029), never through `float32/`, which would divide them by 65535 twice.
+
 Each `.sh` has `--help`. Python steps can also be run directly, e.g.
 `python phalloidin_400ls/0_split.py --help`.
 
@@ -69,7 +86,7 @@ Each `.sh` has `--help`. Python steps can also be run directly, e.g.
 
 - Noise models, training and prediction all log to W&B (entity `juglab`, project
   `JUMP-MicroSplit`, group `cpg0029`, job types `noise_model`, `train`, `predict`). Prediction logs
-  a per-FOV PSNR / SSIM table and per-channel means. Local W&B files go to the dataset or
+  a per-FOV CARE-PSNR table and per-channel means. Local W&B files go to the dataset or
   prediction folder on `/project`. Use `--no_wandb` to turn it off.
 - `phalloidin_400ls` unmixes 6 channels, the maximum the configs support; not tried before.
 - The illumination functions (`images/<batch>/illum/<barcode>/`) are not downloaded yet; the
