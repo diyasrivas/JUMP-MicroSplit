@@ -53,11 +53,28 @@ Every launcher takes `--design gene_subset` or `--design random_wells`.
 # 4a   timing benchmark: 1 FOV interactively on a GPU node
 ./predict.sh --design gene_subset --cell_line A549 --benchmark
 
-# 4b   prediction of the test FOVs, one job per plate, MMSE-50, no posterior samples
+# 4b   prediction of the test FOVs, one job per plate, MMSE-50 only (posterior samples: see below)
 ./predict.sh --design gene_subset --cell_line A549 --slurm
 ```
 
 Prediction output per plate: `mmse/mmse_{well}_s{site:02d}_{channel}.tif`, `metadata.csv` (one row per FOV, appended as it finishes; rerunning a plate resumes), `metrics_summary.csv`, and two CellProfiler inputs in the JUMP `load_data_with_illum` layout: `load_data_with_illum.csv` (fluorescence channels from the MMSE images) and `load_data_with_illum_original.csv` (fluorescence channels from the raw images). Brightfield and illumination columns point at the raw plate in both.
+
+### MMSE only, or MMSE + posterior samples
+
+By default `predict.sh` saves only the MMSE prediction (the mean of 50 posterior samples). To also save individual posterior samples, pass `--num_posterior N` and put `{variant}` in `--output_dir`. The last round of experiments saved 5:
+
+```bash
+./predict.sh --design gene_subset --cell_line A549 --slurm --num_posterior 5 \
+    --output_dir '/project/cell_paint_mono/predictions_posterior/{variant}/cpg0000-jump-pilot/gene_subset'
+```
+
+`{variant}` is replaced by `mmse`, `sample_0`, ..., `sample_4`, so every variant is its own dataset tree (`predictions_posterior/sample_0/cpg0000-jump-pilot/gene_subset/{cell_line}/{plate_dir}/sample_0/...`) with its own `metadata.csv`, `metrics_summary.csv` and `load_data` CSVs; logs go to `predictions_posterior/logs/cpg0000-jump-pilot/gene_subset/`. The saved samples are the first N of the 50 MMSE samples, seeded per FOV, so they are reproducible. To compute the paper metrics on one variant: `../paper_metrics/compute_metrics.sh --models "cpg0000/gene_subset_A549" --predictions_root /project/cell_paint_mono/predictions_posterior/sample_0`.
+
+### float32 or uint16
+
+Predictions are saved as float32 TIFFs by default, as in upstream MicroSplit. `--save_uint16` clips them to 0-65535 and saves uint16 instead, which takes half the disk space.
+
+If you keep float32, run CellProfiler with the float32 pipelines in CellPaintMONO: [`cellprofiler_pipelines/float32/cpg0000`](https://github.com/juglab/CellPaintMONO/tree/main/cellprofiler_pipelines/float32/cpg0000). CellProfiler divides uint16 images by 65535 when it loads them but leaves float32 images on the raw intensity scale; these pipelines add an ImageMath module per predicted channel that applies the same rescaling, so the features are comparable with those of the raw images. For uint16 output, the paper's pipeline below can be used as is.
 
 ## Scripts
 
@@ -71,8 +88,8 @@ Prediction output per plate: `mmse/mmse_{well}_s{site:02d}_{channel}.tif`, `meta
 | `*.sh` | SLURM launchers for each step |
 | `deprecated/` | earlier versions of the scripts, kept for reference |
 
-Fixed MicroSplit settings: patch 64, 3 lateral-context scales, stride 32 (inner tiling), MMSE-50, no posterior samples.
+Fixed MicroSplit settings: patch 64, 3 lateral-context scales, stride 32 (inner tiling), MMSE-50.
 
 ## After prediction
 
-Run the paper's CellProfiler pipeline (`2024_Chandrasekaran_NatureMethods/pipelines/2020_11_04_CPJUMP1/CPJUMP1_analysis_without_batchfile_406.cppipe`) on both `load_data` files of every plate, then pycytominer with the paper's feature list, then the copairs calls of `benchmark/1.0.calculate-map-cp.ipynb` on the two subset tables.
+Run the paper's CellProfiler pipeline (`2024_Chandrasekaran_NatureMethods/pipelines/2020_11_04_CPJUMP1/CPJUMP1_analysis_without_batchfile_406.cppipe`) on both `load_data` files of every plate (for float32 predictions, the float32 version in CellPaintMONO, see above), then pycytominer with the paper's feature list, then the copairs calls of `benchmark/1.0.calculate-map-cp.ipynb` on the two subset tables.
